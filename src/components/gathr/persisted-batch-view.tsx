@@ -901,7 +901,9 @@ export function PersistedBatchView({
                 ) => {
                   const uploadInlineError =
                     reattachErrors[doc.id] ??
-                    (doc.status !== "uploaded" ? (entry?.errorMessage ?? doc.errorMessage) : null);
+                    (doc.status !== "uploaded" && !isLocallyUploading && !isLocallyQueued
+                      ? (entry?.errorMessage ?? doc.errorMessage)
+                      : null);
                   const accessError = docAccessErrors[doc.id] ?? null;
                   const canRetryInMemory =
                     !isFinalized &&

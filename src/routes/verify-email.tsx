@@ -66,10 +66,14 @@ function VerifyEmailPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    setEmail((prev) => prev || sessionStorage.getItem(PENDING_EMAIL_KEY) || "");
+    const storedEmail = sessionStorage.getItem(PENDING_EMAIL_KEY) || "";
+    const resolvedEmail = (search.email || storedEmail).trim();
+    if (resolvedEmail) {
+      setEmail((prev) => prev || resolvedEmail);
+    }
 
     const storedSentAt = sessionStorage.getItem(OTP_SENT_AT_KEY);
-    if (storedSentAt) {
+    if (resolvedEmail && storedSentAt) {
       const sentAt = parseInt(storedSentAt, 10);
       if (!isNaN(sentAt)) {
         const elapsed = Math.floor((Date.now() - sentAt) / 1000);
@@ -84,7 +88,7 @@ function VerifyEmailPage() {
         }
       }
     }
-  }, []);
+  }, [search.email]);
 
   // Interval ticker: ticks down only when an OTP has actually been sent
   useEffect(() => {
@@ -233,6 +237,19 @@ function VerifyEmailPage() {
     }
   }
 
+  function handleChangeEmail() {
+    if (loading || resending) return;
+    if (typeof window !== "undefined") {
+      sessionStorage.removeItem(OTP_SENT_AT_KEY);
+    }
+    setOtpSent(false);
+    setOtp("");
+    setExpirySeconds(null);
+    setCooldownSeconds(0);
+    setError(null);
+    setResendMessage(null);
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-background">
       {/* Header */}
@@ -255,7 +272,15 @@ function VerifyEmailPage() {
               {otpSent && email ? (
                 <>
                   We sent a 6-digit verification code to{" "}
-                  <strong className="font-mono text-foreground">{maskEmail(email)}</strong>.
+                  <strong className="font-mono text-foreground">{maskEmail(email)}</strong>.{" "}
+                  <button
+                    type="button"
+                    onClick={handleChangeEmail}
+                    disabled={loading || resending}
+                    className="text-foreground underline underline-offset-2 transition-colors hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Change email
+                  </button>
                 </>
               ) : (
                 "Enter your workspace email address to receive a 6-digit verification code."
@@ -333,8 +358,8 @@ function VerifyEmailPage() {
           ) : (
             /* State: OTP sent -> Enter 6-digit code */
             <form onSubmit={handleVerify} className="space-y-6" noValidate>
-              {/* If no email prefilled, display email input */}
-              {!search.email && (
+              {/* Show email input only if no target email is already known */}
+              {!email.trim() && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label

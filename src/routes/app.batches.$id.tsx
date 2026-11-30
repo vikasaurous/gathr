@@ -92,6 +92,7 @@ function Review() {
   if (isUuid(id)) {
     return (
       <PersistedBatchView
+        key={id}
         batchId={id}
         selectedDocId={search.doc}
         onSelectDoc={(doc) =>
@@ -106,6 +107,7 @@ function Review() {
   }
   return (
     <BatchReviewWorkspace
+      key={id}
       batchId={id}
       invoiceId={search.invoice}
       onSelectInvoice={(invoice) => navigate({ search: { invoice }, replace: true })}
