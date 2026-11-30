@@ -1,5 +1,5 @@
 import { AlertTriangle, Download, Loader2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -101,6 +101,14 @@ export function PersistedExportDialog({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [failures, setFailures] = useState<PersistedExportFailure[]>([]);
   const [partialSummary, setPartialSummary] = useState<string | null>(null);
+  const activeExportControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeExportControllerRef.current?.abort();
+      activeExportControllerRef.current = null;
+    };
+  }, []);
 
   const hasActiveFilter = Boolean(defaultQuery?.trim() || defaultUploadStatus);
   const selectedFormatMeta = EXPORT_FORMATS.find((x) => x.key === format)!;
@@ -108,6 +116,10 @@ export function PersistedExportDialog({
 
   async function runExport() {
     if (loading) return;
+    activeExportControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeExportControllerRef.current = controller;
+
     setLoading(true);
     setErrorMessage(null);
     setFailures([]);
@@ -125,15 +137,23 @@ export function PersistedExportDialog({
 
       const res = await fetch("/api/exports", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || activeExportControllerRef.current !== controller) {
+        return;
+      }
 
       if (!res.ok) {
         const errBody = (await res.json().catch(() => null)) as {
           error?: string;
           failures?: PersistedExportFailure[];
         } | null;
+        if (controller.signal.aborted || activeExportControllerRef.current !== controller) {
+          return;
+        }
         const msg = errBody?.error ?? `Export failed (${res.status}).`;
         setErrorMessage(msg);
         if (Array.isArray(errBody?.failures)) {
@@ -144,6 +164,9 @@ export function PersistedExportDialog({
       }
 
       const blob = await res.blob();
+      if (controller.signal.aborted || activeExportControllerRef.current !== controller) {
+        return;
+      }
       const fileName = parseFilenameFromDisposition(
         res.headers.get("Content-Disposition"),
         previewBase,
@@ -177,11 +200,21 @@ export function PersistedExportDialog({
         toast.success(`${selectedFormatMeta.label} (${countText}) downloaded`);
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        activeExportControllerRef.current !== controller ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : "Export failed. Please try again.";
       setErrorMessage(msg);
       toast.error(msg);
     } finally {
-      setLoading(false);
+      if (activeExportControllerRef.current === controller) {
+        activeExportControllerRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -191,6 +224,9 @@ export function PersistedExportDialog({
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) {
+          activeExportControllerRef.current?.abort();
+          activeExportControllerRef.current = null;
+          setLoading(false);
           setErrorMessage(null);
           setFailures([]);
           setPartialSummary(null);

@@ -59,11 +59,11 @@ function validatePersistedExportRequest(raw: unknown): PersistedExportRequest {
   }
   const record = raw as Record<string, unknown>;
 
-  if (!isPersistedExportFormat(record.format)) {
+  if (!isPersistedExportFormat(record["format"])) {
     throw new HttpError(400, "Unsupported export format.", "INVALID_EXPORT_FORMAT");
   }
 
-  const scope = record.scope;
+  const scope = record["scope"];
   if (scope !== "batch" && scope !== "workspace") {
     throw new HttpError(
       400,
@@ -73,11 +73,12 @@ function validatePersistedExportRequest(raw: unknown): PersistedExportRequest {
   }
 
   let batchId: string | undefined;
-  if (record.batchId !== undefined && record.batchId !== null && record.batchId !== "") {
-    if (typeof record.batchId !== "string" || !isUuid(record.batchId)) {
+  const rawBatchId = record["batchId"];
+  if (rawBatchId !== undefined && rawBatchId !== null && rawBatchId !== "") {
+    if (typeof rawBatchId !== "string" || !isUuid(rawBatchId)) {
       throw new HttpError(400, "Invalid batch identifier.", "INVALID_BATCH_ID");
     }
-    batchId = record.batchId;
+    batchId = rawBatchId;
   }
 
   if (scope === "batch" && !batchId) {
@@ -85,11 +86,12 @@ function validatePersistedExportRequest(raw: unknown): PersistedExportRequest {
   }
 
   let documentIds: string[] | undefined;
-  if (record.documentIds !== undefined) {
-    if (!Array.isArray(record.documentIds)) {
+  const rawDocumentIds = record["documentIds"];
+  if (rawDocumentIds !== undefined) {
+    if (!Array.isArray(rawDocumentIds)) {
       throw new HttpError(400, "documentIds must be an array of UUIDs.", "INVALID_DOCUMENT_IDS");
     }
-    if (record.documentIds.length > MAX_EXPORT_DOCUMENTS) {
+    if (rawDocumentIds.length > MAX_EXPORT_DOCUMENTS) {
       throw new HttpError(
         413,
         `Cannot export more than ${MAX_EXPORT_DOCUMENTS} documents at once.`,
@@ -97,7 +99,7 @@ function validatePersistedExportRequest(raw: unknown): PersistedExportRequest {
       );
     }
     const deduped = new Set<string>();
-    for (const id of record.documentIds) {
+    for (const id of rawDocumentIds) {
       if (typeof id !== "string" || !isUuid(id)) {
         throw new HttpError(400, "All documentIds must be valid UUIDs.", "INVALID_DOCUMENT_IDS");
       }
@@ -107,36 +109,35 @@ function validatePersistedExportRequest(raw: unknown): PersistedExportRequest {
   }
 
   let reviewScope: PersistedExportReviewScope = "all";
-  if (record.reviewScope !== undefined) {
-    if (!isPersistedExportReviewScope(record.reviewScope)) {
+  const rawReviewScope = record["reviewScope"];
+  if (rawReviewScope !== undefined) {
+    if (!isPersistedExportReviewScope(rawReviewScope)) {
       throw new HttpError(400, "Invalid reviewScope filter.", "INVALID_REVIEW_SCOPE");
     }
-    reviewScope = record.reviewScope;
+    reviewScope = rawReviewScope;
   }
 
   let uploadStatus: DocumentUploadStatus | undefined;
-  if (
-    record.uploadStatus !== undefined &&
-    record.uploadStatus !== null &&
-    record.uploadStatus !== ""
-  ) {
-    if (!isDocumentUploadStatus(record.uploadStatus)) {
+  const rawUploadStatus = record["uploadStatus"];
+  if (rawUploadStatus !== undefined && rawUploadStatus !== null && rawUploadStatus !== "") {
+    if (!isDocumentUploadStatus(rawUploadStatus)) {
       throw new HttpError(400, "Invalid uploadStatus filter.", "INVALID_DOCUMENT_STATUS");
     }
-    uploadStatus = record.uploadStatus;
+    uploadStatus = rawUploadStatus;
   }
 
   let query: string | undefined;
-  if (record.query !== undefined && record.query !== null) {
-    if (typeof record.query !== "string") {
+  const rawQuery = record["query"];
+  if (rawQuery !== undefined && rawQuery !== null) {
+    if (typeof rawQuery !== "string") {
       throw new HttpError(400, "Invalid search query.", "INVALID_EXPORT_QUERY");
     }
-    const cleaned = stripControlChars(record.query).trim().slice(0, 160);
+    const cleaned = stripControlChars(rawQuery).trim().slice(0, 160);
     if (cleaned) query = cleaned;
   }
 
   return {
-    format: record.format,
+    format: record["format"],
     scope,
     batchId,
     documentIds,
@@ -529,14 +530,34 @@ export async function exportWorkspaceDocuments(
     "X-Gathr-Export-Failed-Count": String(failures.length),
   });
   if (isPartial) {
-    headers.set(
-      "X-Gathr-Export-Failures",
-      encodeURIComponent(JSON.stringify(failures.slice(0, 25))),
-    );
+    const encodedFailures = encodeBoundedFailureHeader(failures);
+    if (encodedFailures) {
+      headers.set("X-Gathr-Export-Failures", encodedFailures);
+    }
   }
 
   return new Response(zipBytes as unknown as BodyInit, {
     status: 200,
     headers,
   });
+}
+
+const MAX_FAILURE_HEADER_CHARS = 4096;
+
+function encodeBoundedFailureHeader(failures: PersistedExportFailure[]): string | null {
+  const accepted: PersistedExportFailure[] = [];
+  for (const item of failures.slice(0, 25)) {
+    const compact: PersistedExportFailure = {
+      ...item,
+      filename: item.filename.length > 80 ? `${item.filename.slice(0, 77)}...` : item.filename,
+    };
+    const next = [...accepted, compact];
+    const encoded = encodeURIComponent(JSON.stringify(next));
+    if (encoded.length > MAX_FAILURE_HEADER_CHARS) {
+      break;
+    }
+    accepted.push(compact);
+  }
+  if (accepted.length === 0) return null;
+  return encodeURIComponent(JSON.stringify(accepted));
 }

@@ -16,7 +16,7 @@ export const Route = createFileRoute("/register")({
   },
   head: () => ({
     meta: [
-      { title: "Create account — gathr" },
+      { title: "Create account | gathr" },
       { name: "description", content: "Create your gathr account." },
       { name: "robots", content: "noindex" },
     ],

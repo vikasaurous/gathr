@@ -187,6 +187,27 @@ export function createUploadOrchestrator(options?: {
   const activeHandles = new Map<string, UploadRequestHandle>();
   const batchCallbacks = new Map<string, ServerUpdateCallback>();
   const listeners = new Set<() => void>();
+  const opTokens = new Map<string, number>();
+  let generation = 0;
+  let nextOpToken = 0;
+
+  function bumpOpToken(documentId: string): { generation: number; token: number } {
+    const token = ++nextOpToken;
+    opTokens.set(documentId, token);
+    return { generation, token };
+  }
+
+  function isCurrentOp(
+    batchId: string,
+    documentId: string,
+    stamp: { generation: number; token: number },
+  ): boolean {
+    return (
+      stamp.generation === generation &&
+      opTokens.get(documentId) === stamp.token &&
+      Boolean(batches.get(batchId)?.has(documentId))
+    );
+  }
 
   function invalidateBatchSnapshot(batchId: string) {
     const map = batches.get(batchId);
@@ -266,11 +287,13 @@ export function createUploadOrchestrator(options?: {
       },
     });
 
+    const startGeneration = generation;
     activeHandles.set(documentId, handle);
 
     void handle.promise
       .then((res) => {
         activeHandles.delete(documentId);
+        if (startGeneration !== generation) return;
         const current = batches.get(batchId)?.get(documentId);
         if (current) {
           setEntry(batchId, {
@@ -286,26 +309,24 @@ export function createUploadOrchestrator(options?: {
       })
       .catch((err: unknown) => {
         activeHandles.delete(documentId);
+        if (startGeneration !== generation) return;
         const current = batches.get(batchId)?.get(documentId);
-        const isCancelled = err instanceof ClientUploadError && err.cancelled;
+        const inCancelFlow =
+          current?.phase === "cancelling" ||
+          current?.phase === "cancelled" ||
+          current?.phase === "cancel_unconfirmed";
+        const isCancelled = (err instanceof ClientUploadError && err.cancelled) || inCancelFlow;
         const message =
           err instanceof Error && err.message ? err.message : "Upload failed. Please retry.";
 
-        if (current) {
-          const preserveCancelState =
-            isCancelled &&
-            (current.phase === "cancelling" ||
-              current.phase === "cancelled" ||
-              current.phase === "cancel_unconfirmed");
-          if (!preserveCancelState) {
-            setEntry(batchId, {
-              ...current,
-              phase: isCancelled ? "cancel_unconfirmed" : "failed",
-              errorMessage: isCancelled
-                ? "Browser upload aborted, awaiting server cancellation confirmation."
-                : message,
-            });
-          }
+        if (current && !inCancelFlow) {
+          setEntry(batchId, {
+            ...current,
+            phase: isCancelled ? "cancel_unconfirmed" : "failed",
+            errorMessage: isCancelled
+              ? "Browser upload aborted, awaiting server cancellation confirmation."
+              : message,
+          });
         }
 
         if (!isCancelled && typeof globalThis.fetch === "function") {
@@ -316,13 +337,13 @@ export function createUploadOrchestrator(options?: {
           if (maybeFetch && typeof maybeFetch.then === "function") {
             void maybeFetch
               .then(async (res) => {
-                if (!res || !res.ok) return;
+                if (startGeneration !== generation || !res || !res.ok) return;
                 const detail = (await res.json()) as {
                   batch?: UploadDocumentResponse["batch"];
                   documents?: UploadDocumentResponse["document"][];
                 };
                 const updatedDoc = detail.documents?.find((d) => d.id === documentId);
-                if (detail.batch && updatedDoc) {
+                if (startGeneration === generation && detail.batch && updatedDoc) {
                   batchCallbacks.get(batchId)?.({
                     batch: detail.batch,
                     document: updatedDoc,
@@ -334,8 +355,97 @@ export function createUploadOrchestrator(options?: {
         }
       })
       .finally(() => {
-        drainQueue();
+        if (startGeneration === generation) {
+          drainQueue();
+        }
       });
+  }
+
+  async function queueAfterServerRelease(
+    batchId: string,
+    documentId: string,
+    entry: DocumentUploadEntry,
+    finalizedMessage: string,
+  ): Promise<boolean> {
+    const stamp = bumpOpToken(documentId);
+    setEntry(batchId, {
+      ...entry,
+      phase: "queued",
+      loadedBytes: 0,
+      totalBytes: entry.file.size,
+      progressPercent: 0,
+      errorMessage: null,
+    });
+
+    const released = await transport.cancelOnServer(documentId);
+    if (!isCurrentOp(batchId, documentId, stamp)) {
+      return false;
+    }
+    const latest = batches.get(batchId)?.get(documentId);
+    if (!latest || latest.phase !== "queued") {
+      return false;
+    }
+
+    if (released) {
+      batchCallbacks.get(batchId)?.({
+        document: released.document,
+        batch: released.batch,
+      });
+      if (released.document.status === "uploaded") {
+        setEntry(batchId, {
+          ...latest,
+          phase: "uploaded",
+          loadedBytes: latest.file.size,
+          totalBytes: latest.file.size,
+          progressPercent: 100,
+          errorMessage: null,
+        });
+        return true;
+      }
+      if (released.batch.finalizedAt) {
+        setEntry(batchId, {
+          ...latest,
+          phase: "failed",
+          errorMessage: finalizedMessage,
+        });
+        return false;
+      }
+    }
+
+    enqueuePending(batchId, documentId);
+    drainQueue();
+    return true;
+  }
+
+  function applyServerCancelState(
+    batchId: string,
+    documentId: string,
+    serverState: CancelUploadResponse | null,
+    unconfirmedOnNull: boolean,
+  ): void {
+    const latest = batches.get(batchId)?.get(documentId);
+    if (serverState) {
+      if (latest) {
+        const wasUploaded = serverState.document.status === "uploaded";
+        setEntry(batchId, {
+          ...latest,
+          phase: wasUploaded ? "uploaded" : "cancelled",
+          loadedBytes: wasUploaded ? latest.file.size : latest.loadedBytes,
+          progressPercent: wasUploaded ? 100 : latest.progressPercent,
+          errorMessage: wasUploaded ? null : "Cancellation confirmed by server.",
+        });
+      }
+      batchCallbacks.get(batchId)?.({
+        document: serverState.document,
+        batch: serverState.batch,
+      });
+    } else if (unconfirmedOnNull && latest && latest.phase !== "uploaded") {
+      setEntry(batchId, {
+        ...latest,
+        phase: "cancel_unconfirmed",
+        errorMessage: "Browser upload aborted, but server cancellation could not be confirmed yet.",
+      });
+    }
   }
 
   return {
@@ -426,39 +536,25 @@ export function createUploadOrchestrator(options?: {
       if (onServerUpdate) {
         batchCallbacks.set(batchId, onServerUpdate);
       }
-      if (activeHandles.has(documentId)) return;
-      setEntry(batchId, {
-        documentId,
-        batchId,
-        file,
-        phase: "queued",
-        loadedBytes: 0,
-        totalBytes: file.size,
-        progressPercent: 0,
-        errorMessage: null,
-      });
-      const released = await transport.cancelOnServer(documentId);
-      if (released) {
-        batchCallbacks.get(batchId)?.({
-          document: released.document,
-          batch: released.batch,
-        });
-        if (released.document.status === "uploaded") {
-          setEntry(batchId, {
-            documentId,
-            batchId,
-            file,
-            phase: "uploaded",
-            loadedBytes: file.size,
-            totalBytes: file.size,
-            progressPercent: 100,
-            errorMessage: null,
-          });
-          return;
-        }
+      const existing = batches.get(batchId)?.get(documentId);
+      if (activeHandles.has(documentId) || existing?.phase === "cancelling") {
+        return;
       }
-      enqueuePending(batchId, documentId);
-      drainQueue();
+      await queueAfterServerRelease(
+        batchId,
+        documentId,
+        {
+          documentId,
+          batchId,
+          file,
+          phase: "queued",
+          loadedBytes: 0,
+          totalBytes: file.size,
+          progressPercent: 0,
+          errorMessage: null,
+        },
+        "Batch is finalized and no longer accepts uploads.",
+      );
     },
 
     async retryDocument(
@@ -478,45 +574,12 @@ export function createUploadOrchestrator(options?: {
       if (onServerUpdate) {
         batchCallbacks.set(batchId, onServerUpdate);
       }
-      setEntry(batchId, {
-        ...existing,
-        phase: "queued",
-        loadedBytes: 0,
-        totalBytes: existing.file.size,
-        progressPercent: 0,
-        errorMessage: null,
-      });
-
-      const released = await transport.cancelOnServer(documentId);
-      if (released) {
-        batchCallbacks.get(batchId)?.({
-          document: released.document,
-          batch: released.batch,
-        });
-        if (released.document.status === "uploaded") {
-          setEntry(batchId, {
-            ...existing,
-            phase: "uploaded",
-            loadedBytes: existing.file.size,
-            totalBytes: existing.file.size,
-            progressPercent: 100,
-            errorMessage: null,
-          });
-          return true;
-        }
-        if (released.batch.finalizedAt) {
-          setEntry(batchId, {
-            ...existing,
-            phase: "failed",
-            errorMessage: "Batch is finalized and no longer accepts retries.",
-          });
-          return false;
-        }
-      }
-
-      enqueuePending(batchId, documentId);
-      drainQueue();
-      return true;
+      return queueAfterServerRelease(
+        batchId,
+        documentId,
+        existing,
+        "Batch is finalized and no longer accepts retries.",
+      );
     },
 
     async cancelStuckServerUpload(
@@ -528,28 +591,12 @@ export function createUploadOrchestrator(options?: {
       if (onServerUpdate) {
         batchCallbacks.set(batchId, onServerUpdate);
       }
+      const stamp = bumpOpToken(documentId);
       const serverState = await transport.cancelOnServer(documentId, attemptId);
-      if (serverState) {
-        const current = batches.get(batchId)?.get(documentId);
-        if (current) {
-          setEntry(batchId, {
-            ...current,
-            phase: serverState.document.status === "uploaded" ? "uploaded" : "cancelled",
-            loadedBytes:
-              serverState.document.status === "uploaded" ? current.file.size : current.loadedBytes,
-            progressPercent:
-              serverState.document.status === "uploaded" ? 100 : current.progressPercent,
-            errorMessage:
-              serverState.document.status === "uploaded"
-                ? null
-                : "Cancellation confirmed by server.",
-          });
-        }
-        batchCallbacks.get(batchId)?.({
-          document: serverState.document,
-          batch: serverState.batch,
-        });
+      if (stamp.generation !== generation || opTokens.get(documentId) !== stamp.token) {
+        return null;
       }
+      applyServerCancelState(batchId, documentId, serverState, false);
       return serverState;
     },
 
@@ -562,6 +609,7 @@ export function createUploadOrchestrator(options?: {
       if (onServerUpdate) {
         batchCallbacks.set(batchId, onServerUpdate);
       }
+      const stamp = bumpOpToken(documentId);
       const wasQueued = pendingQueue.some(
         (item) => item.batchId === batchId && item.documentId === documentId,
       );
@@ -570,7 +618,7 @@ export function createUploadOrchestrator(options?: {
       const handle = activeHandles.get(documentId);
       const existing = batches.get(batchId)?.get(documentId);
 
-      if (wasQueued && !handle) {
+      if (!handle && (wasQueued || existing?.phase === "queued")) {
         if (existing && existing.phase !== "uploaded") {
           setEntry(batchId, {
             ...existing,
@@ -585,42 +633,21 @@ export function createUploadOrchestrator(options?: {
       if (existing && existing.phase !== "uploaded") {
         setEntry(batchId, {
           ...existing,
-          phase: handle ? "cancelling" : "cancelling",
+          phase: "cancelling",
           errorMessage: "Browser upload aborted — awaiting server cancellation confirmation…",
         });
       }
 
       if (handle) {
         handle.abort();
+      }
+      if (handle || (existing && existing.phase !== "uploaded" && existing.phase !== "cancelled")) {
         const serverState = await transport.cancelOnServer(documentId, attemptId);
-        const latest = batches.get(batchId)?.get(documentId);
-        if (serverState) {
-          if (latest) {
-            setEntry(batchId, {
-              ...latest,
-              phase: serverState.document.status === "uploaded" ? "uploaded" : "cancelled",
-              loadedBytes:
-                serverState.document.status === "uploaded" ? latest.file.size : latest.loadedBytes,
-              progressPercent:
-                serverState.document.status === "uploaded" ? 100 : latest.progressPercent,
-              errorMessage:
-                serverState.document.status === "uploaded"
-                  ? null
-                  : "Cancellation confirmed by server.",
-            });
-          }
-          batchCallbacks.get(batchId)?.({
-            document: serverState.document,
-            batch: serverState.batch,
-          });
-        } else if (latest && latest.phase !== "uploaded") {
-          setEntry(batchId, {
-            ...latest,
-            phase: "cancel_unconfirmed",
-            errorMessage:
-              "Browser upload aborted, but server cancellation could not be confirmed yet.",
-          });
+        if (!isCurrentOp(batchId, documentId, stamp)) {
+          drainQueue();
+          return;
         }
+        applyServerCancelState(batchId, documentId, serverState, true);
       }
       drainQueue();
     },
@@ -634,6 +661,7 @@ export function createUploadOrchestrator(options?: {
       const map = batches.get(batchId);
       if (map) {
         for (const [docId, entry] of map.entries()) {
+          bumpOpToken(docId);
           const handle = activeHandles.get(docId);
           if (handle) {
             handle.abort();
@@ -657,6 +685,7 @@ export function createUploadOrchestrator(options?: {
     },
 
     removeDocument(batchId: string, documentId: string): void {
+      bumpOpToken(documentId);
       removeFromPending(documentId);
       const handle = activeHandles.get(documentId);
       if (handle) {
@@ -686,6 +715,8 @@ export function createUploadOrchestrator(options?: {
     },
 
     reset(): void {
+      generation += 1;
+      opTokens.clear();
       for (const handle of activeHandles.values()) {
         handle.abort();
       }

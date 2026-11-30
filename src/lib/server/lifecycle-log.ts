@@ -16,12 +16,20 @@ export type LifecycleFailureCategory =
   | "outbox_persistence_failed"
   | "live_reference_guard"
   | "configuration_missing"
+  | "no_documents_available"
   | "unexpected_error";
 
 export interface LifecycleLogFields {
   operation: string;
   outcome:
-    "started" | "succeeded" | "rejected" | "retried" | "dead_lettered" | "failed" | "skipped";
+    | "started"
+    | "succeeded"
+    | "partial"
+    | "rejected"
+    | "retried"
+    | "dead_lettered"
+    | "failed"
+    | "skipped";
   batchId?: string | null | undefined;
   documentId?: string | null | undefined;
   attemptId?: string | null | undefined;

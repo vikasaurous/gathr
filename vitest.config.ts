@@ -12,6 +12,7 @@ export default defineConfig({
     globals: true,
     maxWorkers,
     testTimeout: 15_000,
+    hookTimeout: 30_000,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     // Phase 3–5 test files — excluded on main until their feature branches are merged

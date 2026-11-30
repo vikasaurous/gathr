@@ -24,7 +24,7 @@ export const Route = createFileRoute("/login")({
   },
   head: () => ({
     meta: [
-      { title: "Sign in — gathr" },
+      { title: "Sign in | gathr" },
       { name: "description", content: "Sign in to your gathr workspace." },
       { name: "robots", content: "noindex" },
     ],

@@ -1426,7 +1426,11 @@ export async function uploadDocumentStream(
       await inflightHeartbeat;
     }
     const activeStreamErr = streamValidationError ?? prepared.getStreamError();
-    const wasAbortedByClient = request.signal.aborted && !activeStreamErr;
+    const wasAbortedByClient =
+      request.signal.aborted &&
+      (!activeStreamErr ||
+        activeStreamErr.code === "STREAM_INTERRUPTED" ||
+        activeStreamErr.code === "TRUNCATED_STREAM");
     const failureMessage = wasAbortedByClient
       ? "Upload was cancelled."
       : activeStreamErr
