@@ -86,10 +86,7 @@ export async function handleReviewDocument(
         409,
       );
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/documents/$id/review POST] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/documents/$id/review POST]");
   }
 }
 

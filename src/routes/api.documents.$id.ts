@@ -38,10 +38,7 @@ export async function handleGetDocumentDetail(
     if (error instanceof HttpError && error.status === 405) {
       return methodNotAllowedResponse("GET, DELETE");
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/documents/$id GET] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/documents/$id GET]");
   }
 }
 
@@ -74,10 +71,7 @@ export async function handleDeleteDocument(
     if (error instanceof HttpError && error.status === 405) {
       return methodNotAllowedResponse("GET, DELETE");
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/documents/$id DELETE] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/documents/$id DELETE]");
   }
 }
 

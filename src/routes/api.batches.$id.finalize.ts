@@ -80,10 +80,7 @@ export async function handleFinalizeBatch(
     if (error instanceof HttpError && error.status === 405) {
       return methodNotAllowedResponse("POST");
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/batches/$id/finalize POST] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/batches/$id/finalize POST]");
   }
 }
 

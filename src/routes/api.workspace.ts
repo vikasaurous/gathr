@@ -23,10 +23,7 @@ export async function handleGetWorkspace(request: Request): Promise<Response> {
     const { workspace } = await requireWorkspaceContext(getSql(request), request);
     return jsonResponse({ workspace: { name: workspace.name, createdAt: workspace.createdAt } });
   } catch (error) {
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/workspace] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/workspace]");
   }
 }
 

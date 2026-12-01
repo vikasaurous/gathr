@@ -14,6 +14,12 @@ import {
   type AdminOverview,
   type AdminUserPage,
 } from "@/lib/server/admin";
+import {
+  getCleanupOutboxMonitoring,
+  requeueDeadLetterCleanupJob,
+  type CleanupOutboxMonitoring,
+} from "@/lib/server/lifecycle";
+import { sanitizeErrorForLog } from "@/lib/server/lifecycle-log";
 
 /**
  * Lightweight check used by the route guard and navigation.
@@ -27,7 +33,7 @@ export const getAdminAccessFn = createServerFn({ method: "GET" }).handler(
       setResponseHeader("Cache-Control", "private, no-store");
       return { isAdmin };
     } catch (err) {
-      console.error("[getAdminAccessFn] failed:", err);
+      console.error("[getAdminAccessFn] failed:", sanitizeErrorForLog(err));
       return { isAdmin: false };
     }
   },
@@ -71,6 +77,31 @@ export const setUserPlanFn = createServerFn({ method: "POST" })
       by: admin.userId,
       userId: result.userId,
       plan: result.plan,
+    });
+    return result;
+  });
+
+export const getAdminCleanupMonitoringFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<CleanupOutboxMonitoring> => {
+    await requireAdmin();
+    return getCleanupOutboxMonitoring(getAdminSql());
+  },
+);
+
+const cleanupJobInput = z.object({
+  jobId: z.string().uuid(),
+});
+
+/** Requeues a dead-lettered cleanup job without exposing private storage keys. */
+export const retryCleanupJobFn = createServerFn({ method: "POST" })
+  .inputValidator(cleanupJobInput)
+  .handler(async ({ data }) => {
+    const admin = await requireAdmin();
+    const result = await requeueDeadLetterCleanupJob(getAdminSql(), data.jobId);
+    console.info("[admin] cleanup job requeued", {
+      by: admin.userId,
+      cleanupJobId: result.id,
+      reason: result.reason,
     });
     return result;
   });

@@ -15,8 +15,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   getAdminAccessFn,
+  getAdminCleanupMonitoringFn,
   getAdminOverviewFn,
   listAdminUsersFn,
+  retryCleanupJobFn,
   setUserPlanFn,
 } from "@/lib/admin/functions";
 import { getSessionFn } from "@/lib/auth/functions";
@@ -48,11 +50,12 @@ export const Route = createFileRoute("/admin")({
   },
   loaderDeps: ({ search }) => ({ page: search.page, q: search.q }),
   loader: async ({ deps }) => {
-    const [overview, users] = await Promise.all([
+    const [overview, users, cleanup] = await Promise.all([
       getAdminOverviewFn(),
       listAdminUsersFn({ data: { page: deps.page, q: deps.q } }),
+      getAdminCleanupMonitoringFn(),
     ]);
-    return { overview, users };
+    return { overview, users, cleanup };
   },
   head: () => ({
     meta: [{ title: "Admin | gathr" }, { name: "robots", content: "noindex, nofollow, noarchive" }],
@@ -81,13 +84,29 @@ function providerLabel(id: string): string {
 }
 
 function AdminPage() {
-  const { overview, users } = Route.useLoaderData();
+  const { overview, users, cleanup } = Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: "/admin" });
   const router = useRouter();
   const [draft, setDraft] = useState(search.q);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [requeueId, setRequeueId] = useState<string | null>(null);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
+
+  async function requeueCleanupJob(jobId: string) {
+    setRequeueId(jobId);
+    setCleanupError(null);
+    try {
+      await retryCleanupJobFn({ data: { jobId } });
+      await router.invalidate();
+    } catch (err) {
+      console.error("[admin] cleanup requeue failed:", err);
+      setCleanupError("Couldn't requeue the cleanup job. Please try again.");
+    } finally {
+      setRequeueId(null);
+    }
+  }
 
   async function changePlan(userId: string, plan: PlanId) {
     setSavingId(userId);
@@ -332,6 +351,103 @@ function AdminPage() {
                 )}
               </Button>
             </nav>
+          )}
+        </section>
+
+        <section className="mt-14 border-t border-border pt-10" aria-labelledby="cleanup-heading">
+          <div className="mb-5">
+            <h2 id="cleanup-heading" className="font-serif text-[28px] leading-none">
+              Cleanup worker
+            </h2>
+            <p className="mt-2 text-[12.5px] text-muted-foreground">
+              Outbox job counts without storage keys, document contents, or credentials. Pending{" "}
+              {cleanup.pendingCount} · Processing {cleanup.processingCount}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 border-y border-border lg:grid-cols-4">
+            {(
+              [
+                ["Processed", cleanup.processedCount, "Completed deletions"],
+                ["Retried", cleanup.retriedCount, "Pending after prior failure"],
+                ["Failed", cleanup.failedCount, "Dead-letter jobs"],
+                ["Overdue", cleanup.overdueCount, "Past schedule or expired lock"],
+              ] as const
+            ).map(([label, value, hint], i) => (
+              <div
+                key={label}
+                className={`py-5 ${i % 2 ? "border-l border-border pl-5" : ""} ${i === 2 ? "lg:border-l lg:pl-5" : ""} ${i > 1 ? "border-t border-border lg:border-t-0" : ""}`}
+              >
+                <p className="text-[12.5px] text-muted-foreground">{label}</p>
+                <p className="mt-2 font-serif text-[40px] leading-none">
+                  {value.toLocaleString("en-IN")}
+                </p>
+                <p className="mt-1.5 text-[12px] text-muted-foreground">{hint}</p>
+              </div>
+            ))}
+          </div>
+
+          {cleanupError && (
+            <p role="alert" className="mt-4 text-[12.5px] text-destructive">
+              {cleanupError}
+            </p>
+          )}
+
+          {cleanup.attentionJobs.length > 0 && (
+            <div className="mt-6 overflow-x-auto">
+              <table className="w-full min-w-[760px] text-[13px]">
+                <thead>
+                  <tr className="border-b border-border text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                    <th className="py-2 font-normal">Job</th>
+                    <th className="font-normal">Status</th>
+                    <th className="font-normal">Reason</th>
+                    <th className="font-normal">Attempts</th>
+                    <th className="font-normal">Scheduled</th>
+                    <th className="font-normal">Diagnostic</th>
+                    <th className="text-right font-normal">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cleanup.attentionJobs.map((job) => (
+                    <tr key={job.id} className="border-b border-border">
+                      <td className="num py-3 pr-3 text-[12px] text-muted-foreground">
+                        {job.id.slice(0, 8)}
+                      </td>
+                      <td>
+                        <Pill tone={job.status === "dead_letter" ? "error" : "warning"}>
+                          {job.status}
+                        </Pill>
+                      </td>
+                      <td className="text-[12px]">{job.reason}</td>
+                      <td className="num text-[12px]">
+                        {job.attemptCount}/{job.maxAttempts}
+                      </td>
+                      <td className="num text-[12px] text-muted-foreground">
+                        {formatDateTime(job.scheduledAt)}
+                      </td>
+                      <td className="max-w-[280px] truncate text-[12px] text-muted-foreground">
+                        {job.lastError ?? "—"}
+                      </td>
+                      <td className="text-right">
+                        {job.status === "dead_letter" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={requeueId === job.id}
+                            onClick={() => void requeueCleanupJob(job.id)}
+                          >
+                            {requeueId === job.id ? "Requeuing…" : "Retry"}
+                          </Button>
+                        ) : (
+                          <span className="text-[12px] text-muted-foreground">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
       </div>

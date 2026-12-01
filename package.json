@@ -9,6 +9,8 @@
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "check:bundle": "node scripts/check-client-bundle.mjs",
+    "check:worker": "node scripts/verify-worker-artifact.mjs",
+    "smoke:staging": "node scripts/smoke-test-staging.mjs",
         "migrate": "node scripts/migrate.mjs",
     "migrate:status": "node scripts/migrate.mjs --status",
     "migrate:dry-run": "node scripts/migrate.mjs --dry-run",

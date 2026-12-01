@@ -7,6 +7,10 @@
  * Credentials remain server-side only. Never import this from client components.
  */
 
+import "@tanstack/react-start/server-only";
+import { getServerEnv, resolveAppEnv, type ServerEnvMap } from "@/lib/server/env";
+import { sanitizeDiagnosticDetail } from "@/lib/server/lifecycle-log";
+
 interface SendOtpParams {
   to: string;
   otp: string;
@@ -21,23 +25,27 @@ export interface SendOtpResult {
 
 function maskEmail(email: string): string {
   if (!email || !email.includes("@")) return email;
-  const [user, domain] = email.split("@");
+  const [user = "", domain = ""] = email.split("@");
   if (!user || user.length <= 2) {
     return `${user[0] ?? "*"}***@${domain}`;
   }
   return `${user.slice(0, 2)}***${user.slice(-1)}@${domain}`;
 }
 
-export async function sendOtpEmail({ to, otp, type }: SendOtpParams): Promise<SendOtpResult> {
-  const isProduction = process.env.NODE_ENV === "production";
-  const apiKey = process.env.RESEND_API_KEY;
+export async function sendOtpEmail(
+  { to, otp, type }: SendOtpParams,
+  envOverride?: ServerEnvMap,
+): Promise<SendOtpResult> {
+  const env = envOverride ?? getServerEnv();
+  const isProduction = resolveAppEnv(env) === "production";
+  const apiKey = env.RESEND_API_KEY;
   if (!apiKey) {
     throw new Error("RESEND_API_KEY is not configured in server environment.");
   }
 
-  const rawFrom = process.env.RESEND_FROM_EMAIL?.trim() || "GATHR <onboarding@resend.dev>";
-  const isTestMode = process.env.RESEND_TEST_MODE === "true";
-  const testRecipient = process.env.RESEND_TEST_RECIPIENT?.trim();
+  const rawFrom = env.RESEND_FROM_EMAIL || "GATHR <onboarding@resend.dev>";
+  const isTestMode = env.RESEND_TEST_MODE === "true";
+  const testRecipient = env.RESEND_TEST_RECIPIENT;
 
   // Production safeguards
   if (isProduction) {
@@ -166,14 +174,13 @@ export async function sendOtpEmail({ to, otp, type }: SendOtpParams): Promise<Se
       statusCode?: number;
       name?: string;
     };
+    const safeErrMsg = sanitizeDiagnosticDetail(errorBody.message, 200) ?? "";
     console.error(
       `[resend] API request rejected with HTTP ${response.status}:`,
       errorBody.name ?? "UnknownError",
-      errorBody.message ?? "",
+      safeErrMsg,
     );
-    throw new Error(
-      errorBody.message || `Resend email delivery failed with status ${response.status}`,
-    );
+    throw new Error(safeErrMsg || `Resend email delivery failed with status ${response.status}`);
   }
 
   const result = (await response.json()) as { id: string };
