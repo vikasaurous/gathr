@@ -11,6 +11,7 @@ export const DEFAULT_OUTBOX_BATCH_SIZE = 25;
 export const DEFAULT_OUTBOX_LEASE_SECONDS = 60;
 export const DEFAULT_OUTBOX_BASE_RETRY_SECONDS = 30;
 export const MAX_OUTBOX_RETRY_SECONDS = 3600;
+export const DEFAULT_CLEANUP_OVERDUE_SECONDS = 300;
 
 export type CleanupOutboxReason =
   "orphaned_attempt" | "document_deleted" | "batch_deleted" | "upload_failed" | "reaper_eviction";
@@ -46,6 +47,29 @@ export interface CleanupWorkerResult {
   retried: number;
   deadLettered: number;
   staleConflicts: number;
+}
+
+export interface CleanupOutboxJobSummary {
+  id: string;
+  reason: CleanupOutboxReason;
+  status: CleanupOutboxJobRow["status"];
+  attemptCount: number;
+  maxAttempts: number;
+  lastError: string | null;
+  scheduledAt: string;
+  lockedUntil: string | null;
+  createdAt: string;
+}
+
+export interface CleanupOutboxMonitoring {
+  processedCount: number;
+  retriedCount: number;
+  failedCount: number;
+  overdueCount: number;
+  pendingCount: number;
+  processingCount: number;
+  attentionJobs: CleanupOutboxJobSummary[];
+  generatedAt: string;
 }
 
 function toNullableString(v: unknown): string | null {
@@ -623,4 +647,166 @@ export async function processCleanupOutbox(
     deadLettered,
     staleConflicts,
   };
+}
+
+function toIsoTimestamp(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" && value) return value;
+  return new Date(0).toISOString();
+}
+
+/**
+ * Returns aggregate cleanup outbox counters and safe recent attention rows
+ * without selecting storage keys, bucket names, document names, or credentials.
+ */
+export async function getCleanupOutboxMonitoring(
+  sql: Pick<SqlClient, "query">,
+  options?: {
+    overdueGraceSeconds?: number | undefined;
+    limit?: number | undefined;
+  },
+): Promise<CleanupOutboxMonitoring> {
+  const overdueGraceSeconds = Math.max(
+    0,
+    Math.min(3600, Math.floor(options?.overdueGraceSeconds ?? DEFAULT_CLEANUP_OVERDUE_SECONDS)),
+  );
+  const limit = Math.max(1, Math.min(50, Math.floor(options?.limit ?? 20)));
+
+  const [countRows, attentionRows] = await Promise.all([
+    sql.query(
+      `SELECT
+         count(*) FILTER (WHERE "status" = 'completed')::int AS "processed_count",
+         count(*) FILTER (WHERE "status" = 'pending' AND "attempt_count" > 0)::int AS "retried_count",
+         count(*) FILTER (WHERE "status" = 'dead_letter')::int AS "failed_count",
+         count(*) FILTER (WHERE "status" = 'pending')::int AS "pending_count",
+         count(*) FILTER (WHERE "status" = 'processing')::int AS "processing_count",
+         count(*) FILTER (
+           WHERE ("status" = 'pending' AND "scheduled_at" <= clock_timestamp() - ($1::integer * interval '1 second'))
+              OR ("status" = 'processing' AND "locked_until" IS NOT NULL AND "locked_until" <= clock_timestamp())
+         )::int AS "overdue_count"
+       FROM "storage_cleanup_outbox"`,
+      [overdueGraceSeconds],
+    ),
+    sql.query(
+      `SELECT
+         "id",
+         "reason",
+         "status",
+         "attempt_count",
+         "max_attempts",
+         "last_error",
+         "scheduled_at",
+         "locked_until",
+         "created_at"
+       FROM "storage_cleanup_outbox"
+       WHERE "status" = 'dead_letter'
+          OR ("status" = 'pending' AND ("attempt_count" > 0 OR "scheduled_at" <= clock_timestamp() - ($1::integer * interval '1 second')))
+          OR ("status" = 'processing' AND "locked_until" IS NOT NULL AND "locked_until" <= clock_timestamp())
+       ORDER BY
+         CASE
+           WHEN "status" = 'dead_letter' THEN 0
+           WHEN "status" = 'processing' THEN 1
+           ELSE 2
+         END,
+         "scheduled_at" ASC,
+         "created_at" ASC
+       LIMIT $2::integer`,
+      [overdueGraceSeconds, limit],
+    ),
+  ]);
+
+  const counts = countRows[0] ?? {};
+  return {
+    processedCount: Number(counts["processed_count"] ?? 0),
+    retriedCount: Number(counts["retried_count"] ?? 0),
+    failedCount: Number(counts["failed_count"] ?? 0),
+    overdueCount: Number(counts["overdue_count"] ?? 0),
+    pendingCount: Number(counts["pending_count"] ?? 0),
+    processingCount: Number(counts["processing_count"] ?? 0),
+    attentionJobs: attentionRows.map((row) => ({
+      id: String(row["id"]),
+      reason: String(row["reason"]) as CleanupOutboxReason,
+      status: String(row["status"]) as CleanupOutboxJobRow["status"],
+      attemptCount: Number(row["attempt_count"] ?? 0),
+      maxAttempts: Number(row["max_attempts"] ?? 5),
+      lastError: sanitizeDiagnosticDetail(row["last_error"], 200) ?? null,
+      scheduledAt: toIsoTimestamp(row["scheduled_at"]),
+      lockedUntil: row["locked_until"] == null ? null : toIsoTimestamp(row["locked_until"]),
+      createdAt: toIsoTimestamp(row["created_at"]),
+    })),
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Requeues a dead-lettered cleanup outbox job back to pending for the next
+ * scheduled worker pass, provided no active job already exists for its key.
+ */
+export async function requeueDeadLetterCleanupJob(
+  sql: Pick<SqlClient, "query">,
+  jobId: string,
+): Promise<{ id: string; status: "pending"; reason: CleanupOutboxReason }> {
+  if (!isUuid(jobId)) {
+    throw new HttpError(400, "Invalid cleanup job identifier.", "INVALID_CLEANUP_JOB_ID");
+  }
+
+  const rows = await sql.query(
+    `UPDATE "storage_cleanup_outbox" target
+     SET
+       "status" = 'pending',
+       "attempt_count" = 0,
+       "last_error" = NULL,
+       "worker_id" = NULL,
+       "locked_until" = NULL,
+       "processed_at" = NULL,
+       "scheduled_at" = clock_timestamp()
+     WHERE target."id" = $1::uuid
+       AND target."status" = 'dead_letter'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM "storage_cleanup_outbox" active
+         WHERE active."storage_key" = target."storage_key"
+           AND active."status" IN ('pending', 'processing')
+           AND active."id" <> target."id"
+       )
+     RETURNING target."id", target."status", target."reason"`,
+    [jobId],
+  );
+
+  const row = rows[0];
+  if (row) {
+    const reason = String(row["reason"]) as CleanupOutboxReason;
+    logLifecycleEvent("info", {
+      operation: "cleanup_outbox_requeue",
+      outcome: "succeeded",
+      cleanupJobId: String(row["id"]),
+      reason,
+    });
+    return {
+      id: String(row["id"]),
+      status: "pending",
+      reason,
+    };
+  }
+
+  const existing = await sql.query(
+    `SELECT "status" FROM "storage_cleanup_outbox" WHERE "id" = $1::uuid LIMIT 1`,
+    [jobId],
+  );
+  const currentStatus = existing[0]?.["status"];
+  if (!currentStatus) {
+    throw new HttpError(404, "Cleanup job not found.", "CLEANUP_JOB_NOT_FOUND");
+  }
+  if (currentStatus !== "dead_letter") {
+    throw new HttpError(
+      409,
+      "Only dead-letter cleanup jobs can be requeued.",
+      "CLEANUP_JOB_NOT_DEAD_LETTER",
+    );
+  }
+  throw new HttpError(
+    409,
+    "An active cleanup job already exists for this object.",
+    "CLEANUP_JOB_DUPLICATE_ACTIVE",
+  );
 }

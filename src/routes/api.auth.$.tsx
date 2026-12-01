@@ -15,16 +15,23 @@
  */
 import { createFileRoute } from "@tanstack/react-router";
 import { auth } from "@/lib/auth/server";
+import { methodNotAllowedResponse } from "@/lib/server/documents";
+import { toSafeErrorResponse } from "@/lib/server/env";
+
+async function handleAuthRequest(request: Request): Promise<Response> {
+  try {
+    return await auth.handler(request);
+  } catch (error) {
+    return toSafeErrorResponse(error, "[api/auth]");
+  }
+}
 
 export const Route = createFileRoute("/api/auth/$")({
   server: {
     handlers: {
-      GET: async ({ request }) => {
-        return auth.handler(request);
-      },
-      POST: async ({ request }) => {
-        return auth.handler(request);
-      },
+      GET: async ({ request }) => handleAuthRequest(request),
+      POST: async ({ request }) => handleAuthRequest(request),
+      ANY: () => methodNotAllowedResponse("GET, POST"),
     },
   },
 });

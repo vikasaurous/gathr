@@ -92,10 +92,7 @@ export async function handleGetBatches(request: Request): Promise<Response> {
     const batches = await listWorkspaceBatches(sql, workspace.id, listOptions);
     return jsonResponse({ batches });
   } catch (error) {
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/batches GET] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/batches GET]");
   }
 }
 
@@ -125,10 +122,7 @@ export async function handlePostBatches(request: Request): Promise<Response> {
         400,
       );
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/batches POST] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/batches POST]");
   }
 }
 

@@ -55,6 +55,23 @@ const scheduledMaintenanceNitroPlugin: Plugin & {
           triggers: {
             crons: [SCHEDULED_MAINTENANCE_CRON],
           },
+          // Wrangler does not inherit triggers across env.<name>; declare crons per environment.
+          env: {
+            staging: {
+              name: "gathr-staging",
+              vars: { APP_ENV: "staging" },
+              triggers: {
+                crons: [SCHEDULED_MAINTENANCE_CRON],
+              },
+            },
+            production: {
+              name: "gathr-production",
+              vars: { APP_ENV: "production" },
+              triggers: {
+                crons: [SCHEDULED_MAINTENANCE_CRON],
+              },
+            },
+          },
         },
       };
     },

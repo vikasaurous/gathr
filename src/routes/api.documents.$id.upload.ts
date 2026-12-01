@@ -46,10 +46,7 @@ export async function handleUploadDocument(
     if (error instanceof HttpError && error.status === 405) {
       return closeConnectionOnError(methodNotAllowedResponse("PUT"));
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/documents/$id/upload PUT] unexpected error:", error);
-    }
-    return closeConnectionOnError(toSafeErrorResponse(error));
+    return closeConnectionOnError(toSafeErrorResponse(error, "[api/documents/$id/upload PUT]"));
   }
 }
 

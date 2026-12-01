@@ -39,7 +39,7 @@ import {
 } from "./b2-storage";
 import { toPublicBatch, toPublicDocument } from "./batches";
 import { HttpError } from "./env";
-import { logLifecycleEvent } from "./lifecycle-log";
+import { logLifecycleEvent, sanitizeErrorForLog } from "./lifecycle-log";
 import {
   assertSameOrigin,
   mapBatchRow,
@@ -1448,7 +1448,15 @@ export async function uploadDocumentStream(
       cleanupReason: "upload_failed",
       batchId: claim.document.batchId,
     }).catch((failErr) => {
-      console.error("[documents] failed to persist upload failure state", failErr);
+      logLifecycleEvent("error", {
+        operation: "upload_fail_state_persist",
+        outcome: "failed",
+        batchId: claim.document.batchId,
+        documentId,
+        attemptId: claim.attemptId,
+        failureCategory: "database_error",
+        detail: sanitizeErrorForLog(failErr),
+      });
     });
 
     if (wasAbortedByClient) {

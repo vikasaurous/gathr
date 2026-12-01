@@ -29,10 +29,7 @@ export async function handleGetDocumentContent(
     if (error instanceof HttpError && error.status === 405) {
       return methodNotAllowedResponse("GET");
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/documents/$id/content GET] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/documents/$id/content GET]");
   }
 }
 

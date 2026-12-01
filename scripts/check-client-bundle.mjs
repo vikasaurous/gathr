@@ -12,6 +12,7 @@
  */
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { readLocalSecrets } from "./lib/local-secrets.mjs";
 
 const CLIENT_DIR = process.argv[2] ?? ".output/public";
 const FORBIDDEN = [
@@ -47,13 +48,30 @@ const FORBIDDEN = [
   "processCleanupOutbox",
   "claimCleanupOutboxJobs",
   "recordOrphanStorageKey",
+  "getCleanupOutboxMonitoring",
+  "requeueDeadLetterCleanupJob",
   "runScheduledMaintenance",
   "logLifecycleEvent",
+  "sanitizeDiagnosticDetail",
+  "sanitizeErrorForLog",
+  "redactSensitiveText",
+  "getAuth",
+  "resolveAuthRuntimeConfig",
+  "resolveAppEnv",
+  "sendOtpEmail",
+  "fetchAdminOverview",
+  "fetchAdminUsers",
+  "getSql",
+  "toSafeErrorResponse",
   "@neondatabase",
   "neonConfig",
   "kysely",
+  "APP_ENV",
   "DATABASE_URL",
   "RESEND_API_KEY",
+  "RESEND_FROM_EMAIL",
+  "RESEND_TEST_MODE",
+  "RESEND_TEST_RECIPIENT",
   "GOOGLE_CLIENT_SECRET",
   "ADMIN_EMAILS",
   "B2_S3_ENDPOINT",
@@ -62,6 +80,24 @@ const FORBIDDEN = [
   "B2_APPLICATION_KEY_ID",
   "B2_APPLICATION_KEY",
   "auth.api.",
+];
+
+const SECRET_VALUE_PATTERNS = [
+  { name: "PostgreSQL connection URI", regex: /postgres(?:ql)?:\/\/[^\s"'`<>]+/i },
+  { name: "Resend API key", regex: /\bre_[A-Za-z0-9_]{20,}\b/ },
+  { name: "AWS SigV4 credential", regex: /AWS4-HMAC-SHA256/ },
+  { name: "PEM private key", regex: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
+];
+
+const LOCAL_SECRET_KEYS = [
+  "DATABASE_URL",
+  "BETTER_AUTH_SECRET",
+  "GOOGLE_CLIENT_SECRET",
+  "RESEND_API_KEY",
+  "B2_APPLICATION_KEY_ID",
+  "B2_APPLICATION_KEY",
+  "B2_BUCKET_NAME",
+  "B2_S3_ENDPOINT",
 ];
 
 function* walk(dir) {
@@ -77,6 +113,7 @@ if (!existsSync(CLIENT_DIR)) {
   process.exit(2);
 }
 
+const localSecrets = readLocalSecrets(LOCAL_SECRET_KEYS);
 const findings = [];
 let scanned = 0;
 for (const file of walk(CLIENT_DIR)) {
@@ -84,6 +121,12 @@ for (const file of walk(CLIENT_DIR)) {
   const text = readFileSync(file, "utf8");
   for (const needle of FORBIDDEN) {
     if (text.includes(needle)) findings.push(`${file}: contains "${needle}"`);
+  }
+  for (const pattern of SECRET_VALUE_PATTERNS) {
+    if (pattern.regex.test(text)) findings.push(`${file}: matches ${pattern.name}`);
+  }
+  for (const { key, val } of localSecrets) {
+    if (text.includes(val)) findings.push(`${file}: embeds literal value of ${key}`);
   }
 }
 

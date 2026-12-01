@@ -26,10 +26,7 @@ export async function handleGetBatchDetail(request: Request, batchId: string): P
     const detail = await getWorkspaceBatchDetail(sql, workspace.id, batchId);
     return jsonResponse(detail);
   } catch (error) {
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/batches/$id GET] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/batches/$id GET]");
   }
 }
 
@@ -61,10 +58,7 @@ export async function handleDeleteBatch(
     if (error instanceof HttpError && error.status === 405) {
       return methodNotAllowedResponse("GET, DELETE");
     }
-    if (!(error instanceof Error) || error.name !== "HttpError") {
-      console.error("[api/batches/$id DELETE] unexpected error:", error);
-    }
-    return toSafeErrorResponse(error);
+    return toSafeErrorResponse(error, "[api/batches/$id DELETE]");
   }
 }
 

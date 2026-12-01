@@ -1,6 +1,6 @@
 import "@tanstack/react-start/server-only";
 import { getRequestHeaders } from "@tanstack/react-start/server";
-import { auth, type Session } from "@/lib/auth/server";
+import { auth, type BetterAuthInstance, type Session } from "@/lib/auth/server";
 
 /**
  * The ONLY place in the app that asks Better Auth for the current session.
@@ -13,5 +13,8 @@ import { auth, type Session } from "@/lib/auth/server";
  */
 export async function resolveSession(request?: Request): Promise<Session | null> {
   const headers = request ? request.headers : getRequestHeaders();
-  return auth.api.getSession({ headers });
+  const maybeFactory = (auth as unknown as { forRequest?: (req: Request) => BetterAuthInstance })
+    .forRequest;
+  const scopedAuth = request && typeof maybeFactory === "function" ? maybeFactory(request) : auth;
+  return scopedAuth.api.getSession({ headers });
 }

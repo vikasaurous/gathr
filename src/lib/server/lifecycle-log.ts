@@ -44,13 +44,54 @@ export interface LifecycleLogFields {
 }
 
 const SECRET_OR_KEY_PATTERN =
-  /(gathr\/[0-9a-f-]+\/[0-9a-f-]+\/[0-9a-f-]+|postgres(?:ql)?:\/\/\S+|bearer\s+\S+|aws4-hmac-sha256\S*|x-amz-\S+|%PDF-)/gi;
+  /(gathr\/[0-9a-f-]+(?:\/[0-9a-f-]+){0,3}(?:\.pdf)?|postgres(?:ql)?:\/\/\S+|(?:bearer|basic)\s+\S+|aws4-hmac-sha256[^\r\n]*|(?:x-amz-[a-z0-9-]+|authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n,;]+|[?&]x-amz-[a-z0-9-]+=[^&\s]+|\bre_[A-Za-z0-9_]{8,}\b|%PDF-[^\r\n]*)/gi;
+
+const SENSITIVE_ENV_KEYS = [
+  "DATABASE_URL",
+  "BETTER_AUTH_SECRET",
+  "GOOGLE_CLIENT_SECRET",
+  "RESEND_API_KEY",
+  "B2_APPLICATION_KEY_ID",
+  "B2_APPLICATION_KEY",
+] as const;
+
+export function redactSensitiveText(raw: string): string {
+  let out = raw.replace(SECRET_OR_KEY_PATTERN, "[redacted]");
+  const globalEnv = (globalThis as { __env__?: Record<string, unknown> }).__env__;
+  const procEnv =
+    typeof process !== "undefined" && process.env
+      ? (process.env as Record<string, unknown>)
+      : undefined;
+  for (const source of [globalEnv, procEnv]) {
+    if (!source) continue;
+    for (const key of SENSITIVE_ENV_KEYS) {
+      const val = source[key];
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (trimmed.length >= 8 && out.includes(trimmed)) {
+          out = out.split(trimmed).join("[redacted]");
+        }
+      }
+    }
+  }
+  return out;
+}
 
 export function sanitizeDiagnosticDetail(raw: unknown, maxLen = 200): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const scrubbed = raw.replace(SECRET_OR_KEY_PATTERN, "[redacted]").replace(/\s+/g, " ").trim();
+  const scrubbed = redactSensitiveText(raw).replace(/\s+/g, " ").trim();
   if (!scrubbed) return undefined;
   return scrubbed.length > maxLen ? `${scrubbed.slice(0, maxLen)}…` : scrubbed;
+}
+
+export function sanitizeErrorForLog(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    const prefix = typeof code === "string" && code ? `${error.name}(${code})` : error.name;
+    const msg = sanitizeDiagnosticDetail(error.message, 300) ?? "no message";
+    return `${prefix}: ${msg}`;
+  }
+  return sanitizeDiagnosticDetail(String(error), 300) ?? "unknown error";
 }
 
 /**
